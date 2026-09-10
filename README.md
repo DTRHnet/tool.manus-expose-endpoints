@@ -6,6 +6,17 @@
   <img src="main.png" alt="Main" style="border: 2px solid #30363d; border-radius: 8px; max-width: 100%;">
 </p>
 
+<p align="center">
+  <img src="make.png" alt="Main" style="border: 2px solid #30363d; border-radius: 8px; max-width: 100%;">
+  <i>Compiling 'lshw' using build tools</i>
+</p>
+
+<p align="center">
+  <img src="use-after-credits.png" alt="Main" style="border: 2px solid #30363d; border-radius: 8px; max-width: 100%;">
+  <i>Credits are exhausted, yet the session persists</i>
+</p>
+
+
 ## Purpose
 
 This skill creates temporary public endpoints for the current disposable Manus Linux sandbox. It forwards the sandbox's local SSH service on port `22` and its existing VNC service on port `5900` through the `bore.pub` TCP relay.
@@ -198,6 +209,7 @@ ssh -p <SSH-port> \
   -o ServerAliveCountMax=6 \
   root@bore.pub
 ```
+
 
 ## Preserve work with tmux after a connection drop
 
