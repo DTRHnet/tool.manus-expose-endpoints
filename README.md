@@ -2,7 +2,11 @@
 
 **Maintainer credit:** `admin@dtrh.net`
 
-## Purpose and scope
+<p align="center">
+  <img src="main.png" alt="Main" style="border: 2px solid #30363d; border-radius: 8px; max-width: 100%;">
+</p>
+
+## Purpose
 
 This skill creates temporary public endpoints for the current disposable Manus Linux sandbox. It forwards the sandbox's local SSH service on port `22` and its existing VNC service on port `5900` through the `bore.pub` TCP relay.
 
@@ -10,7 +14,7 @@ The skill is intended for explicitly requested, short-lived remote access to the
 
 > **Security warning:** The endpoints are internet-facing. The SSH endpoint enables root authentication, and VNC may be unauthenticated. Never use this setup with private keys, cloud credentials, API tokens, session cookies, personal data, or other sensitive material unless the exposure is intentional and controlled.
 
-## Executive summary
+## Workflow
 
 Running the setup script performs the following sequence:
 
