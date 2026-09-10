@@ -6,14 +6,18 @@
   <img src="main.png" alt="Main" style="border: 2px solid #30363d; border-radius: 8px; max-width: 100%;">
 </p>
 
+<br>
+
 <p align="center">
   <img src="make.png" alt="Main" style="border: 2px solid #30363d; border-radius: 8px; max-width: 100%;">
-  <i>Compiling 'lshw' using build tools</i>
+  <b><i>Compiling 'lshw' using build tools</i></b>
 </p>
+
+<br>
 
 <p align="center">
   <img src="use-after-credits.png" alt="Main" style="border: 2px solid #30363d; border-radius: 8px; max-width: 100%;">
-  <i>Credits are exhausted, yet the session persists</i>
+  <b><i>Credits are exhausted, yet the session persists</i></br>
 </p>
 
 
