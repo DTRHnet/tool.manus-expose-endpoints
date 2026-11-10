@@ -1,0 +1,64 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: shellcheck
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shellcheck
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+      - name: Lint every shell script
+        run: |
+          shellcheck -S warning -x \
+            scripts/setup-public-ssh.sh \
+            scripts/public-ssh-watchdog.sh \
+            scripts/mee-supervise.sh \
+            scripts/lib/common.sh
+      - name: Parser check
+        run: |
+          for f in scripts/*.sh scripts/lib/common.sh tests/*.sh tests/stubs/*; do
+            bash -n "$f"
+          done
+
+  test:
+    name: offline test suite
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the suite
+        run: tests/run-tests.sh
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-workdir
+          path: tests/.work
+          retention-days: 7
+
+  units:
+    name: systemd unit verification
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify generated units
+        run: tests/verify-units.sh
+
+  relay-integration:
+    name: live relay integration
+    # Opt-in only: it depends on a third-party relay being reachable and honest.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the live relay test
+        run: RUN_NETWORK_TESTS=1 tests/integration-relay.sh

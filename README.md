@@ -17,521 +17,483 @@
 
 <p align="center">
   <img src="use-after-credits.png" alt="Main" style="border: 2px solid #30363d; border-radius: 8px; max-width: 100%;">
-  <b><i>Credits are exhausted, yet the session persists</i></br>
+  <b><i>Credits are exhausted, yet the session persists</i></b>
 </p>
 
+---
 
-## Purpose
+## What this is
 
-This skill creates temporary public endpoints for the current disposable Manus Linux sandbox. It forwards the sandbox's local SSH service on port `22` and its existing VNC service on port `5900` through the `bore.pub` TCP relay.
+A skill that publishes the sandbox it runs in to the public internet through an
+outbound-only tunnel:
 
-The skill is intended for explicitly requested, short-lived remote access to the current sandbox. It is not a production remote-access service, a permanent host, a managed cloud VM, or a substitute for a persistent VPS. The endpoint exists only while the sandbox, its local services, the relay, and the relevant network paths remain available.
+| Local service | Default local port | Published as |
+|---|---:|---|
+| SSH (`sshd`) | `22` | `<relay>:<assigned-port>` |
+| VNC (the sandbox's existing server) | `5900` | `<relay>:<assigned-port>` |
 
-> **Security warning:** The endpoints are internet-facing. The SSH endpoint enables root authentication, and VNC may be unauthenticated. Never use this setup with private keys, cloud credentials, API tokens, session cookies, personal data, or other sensitive material unless the exposure is intentional and controlled.
+Two things separate this from "open the ports and hope":
 
-## Workflow
+1. **It verifies before it reports.** A public port is only announced after a
+   protocol probe has come back *through the relay* — an SSH banner for `22`, an
+   RFB banner for `5900`. If the probe does not answer, the run exits `3` and
+   says the endpoint is unverified instead of printing a port as if it worked.
+2. **It supervises and repairs.** Tunnels run under systemd (or a fallback
+   supervisor where systemd is absent), a health watchdog notices stale
+   tunnels, a rejected public port and log growth, and every shutdown is
+   re-checked rather than assumed.
 
-Running the setup script performs the following sequence:
+## What this is not
 
-1. Installs prerequisites and the `bore` client when needed.
-2. Configures and starts the local SSH daemon on port `22`.
-3. Verifies that the Manus-managed VNC server is listening on port `5900`.
-4. Starts one supervised `bore` client for SSH and one for VNC.
-5. Requests independent public TCP ports from `bore.pub`.
-6. Starts a systemd watchdog for the two tunnel units.
-7. Prints the current SSH and VNC connection blocks.
+- Not a production remote-access service, not a permanent host, not a VPS
+  replacement.
+- Not private. The endpoint is a public TCP port on a shared third-party relay
+  (`bore.pub` by default). Anyone who knows the host and port can connect, and
+  the SSH endpoint accepts root logins while it is up.
+- Not a way to keep a sandbox alive. A sandbox shutdown, reset, or replacement
+  ends both endpoints, and no in-guest process can prevent that.
 
-The public ports are assigned dynamically. They are not predictable from the task ID, local port, or previous setup run. A refresh or relay reconnect can produce different ports, so always use the most recent successful output.
+> **Security warning:** this exposes a root SSH login and possibly an
+> unauthenticated desktop to the internet. Read [Security model](#security-model)
+> before you run it, and close the endpoints when you are done:
+> `setup-public-ssh.sh down`.
 
-## Architecture
-
-```text
-SSH client                         VNC client
-    |                                  |
-    | bore.pub:<SSH-port>              | bore.pub:<VNC-port>
-    v                                  v
-+------------------- bore.pub TCP relay -------------------+
-                             ^                              ^
-                             | outbound relay connections  |
-                    +--------+------------------------------+
-                    |       Current Manus sandbox           |
-                    |                                        |
-                    | public-ssh-bore.service                |
-                    |   bore local 22 --to bore.pub          |
-                    |        |                               |
-                    |       sshd :22                         |
-                    |                                        |
-                    | public-vnc-bore.service                |
-                    |   bore local 5900 --to bore.pub        |
-                    |        |                               |
-                    |       x11vnc :5900                     |
-                    +----------------------------------------+
-```
-
-The client-facing connection is not a direct inbound connection to the sandbox. Each local `bore` process creates an outbound connection to the relay. The relay then maps a public TCP port to that process.
-
-The local service, the relay, the external network path, and the Manus control plane are separate failure domains. A healthy local listener does not prove that the public endpoint is reachable. A failed client connection does not necessarily mean that the persistent relay tunnel is down.
-
-## Environment and ownership
-
-| Component | Value or responsibility |
-|---|---|
-| Operating system | Current Ubuntu Manus sandbox |
-| Default administrative method | `sudo` |
-| Local SSH listener | TCP `22`, normally provided by socket-activated `sshd` |
-| Local VNC listener | TCP `5900`, normally provided by Manus-managed `x11vnc` |
-| Public relay | `bore.pub` |
-| SSH tunnel unit | `public-ssh-bore.service` |
-| VNC tunnel unit | `public-vnc-bore.service` |
-| Watchdog unit | `public-ssh-watchdog.service` |
-| SSH tunnel log | `/tmp/public-ssh-tunnel.log` |
-| VNC tunnel log | `/tmp/public-vnc-tunnel.log` |
-| Watchdog log | `/tmp/public-ssh-watchdog.log` |
-| Setup script | `/home/ubuntu/skills/manus-expose-endpoints/scripts/setup-public-ssh.sh` |
-| Watchdog executable | `/usr/local/bin/public-ssh-watchdog` |
-| Temporary SSH password file | `/tmp/public-ssh-password.txt` |
-
-Systemd owns the tunnel processes. Diagnostic PID files, when present, are not authoritative process identities and must not be used for arbitrary process killing.
-
-## Invocation
-
-The usual Manus invocation is:
-
-```text
-/manus-expose-endpoints
-```
-
-The underlying setup command is:
+## Quick start
 
 ```bash
-sudo bash /home/ubuntu/skills/manus-expose-endpoints/scripts/setup-public-ssh.sh
+# 1. Publish both endpoints and print verified connection details
+sudo bash /home/ubuntu/skills/manus-expose-endpoints/scripts/setup-public-ssh.sh up
+
+# 2. Check what is running right now (current ports, reachability)
+sudo bash /home/ubuntu/skills/manus-expose-endpoints/scripts/setup-public-ssh.sh status
+
+# 3. Close them, and confirm they stopped answering
+sudo bash /home/ubuntu/skills/manus-expose-endpoints/scripts/setup-public-ssh.sh down
 ```
 
-The script must be run in the intended disposable Manus sandbox. It does not connect to the user's laptop, another server, another project, or a persistent virtual machine.
-
-## Connection output
-
-A successful run prints a block with this structure:
+A successful run ends with:
 
 ```text
 ============================================================
   MANUS PUBLIC SSH AND VNC ENDPOINTS READY
 ============================================================
-  SSH hostname       : bore.pub
-  SSH port            : <SSH-port>
+  SSH hostname        : bore.pub
+  SSH port            : 51843
   SSH username        : root
-  SSH password        : <temporary-password>
-  SSH command         : ssh -p <SSH-port> root@bore.pub
+  SSH password        : <generated, shown only here>
+  SSH command         : ssh -p 51843 root@bore.pub
+
   VNC hostname        : bore.pub
-  VNC port            : <VNC-port>
+  VNC port            : 60421
   VNC local port      : 5900
-  VNC authentication  : <status>
+  VNC authentication  : configured by the existing VNC server; use that server's credential
   VNC username        : not used by the RFB protocol
+============================================================
+  reachability        : verified end to end through bore.pub (SSH and VNC banners)
+  supervisor          : public-ssh-bore.service, public-vnc-bore.service, public-ssh-watchdog.service (systemd, Restart=always)
+  ...
 ============================================================
 ```
 
-The exact hostname, ports, password, command, and VNC authentication status must be taken from the current successful run. Do not reuse connection details from an earlier run.
+Everything in that block is taken from the current run. Ports are assigned by
+the relay and can change; never reuse a block from an earlier run.
 
-The SSH password is sensitive. It must not be placed in a URL, README, repository, issue, public comment, or unrelated log. The VNC protocol does not use a username. Do not assume that the SSH password is valid for VNC.
+## Requirements
 
-## SSH access
+- Linux with `bash`, `tar`, `openssl`, and either `curl` or `wget`.
+- Outbound TCP to the relay (port `7835` for the default `bore.pub`) and HTTPS
+  to GitHub for the `bore` client download. Both are preflighted.
+- `systemd` is preferred but not required: without it the script falls back to a
+  self-restarting supervisor and says so.
+- Root (`sudo`). The script installs packages, writes a systemd unit, edits an
+  `sshd` drop-in and sets a root password.
 
-Use the command printed by the setup script:
-
-```bash
-ssh -p <SSH-port> root@bore.pub
-```
-
-For a connection that sends client-side keepalives:
-
-```bash
-ssh -p <SSH-port> \
-  -o ServerAliveInterval=30 \
-  -o ServerAliveCountMax=6 \
-  -o TCPKeepAlive=yes \
-  root@bore.pub
-```
-
-Client-side keepalives can help with idle NAT or gateway behavior. They cannot prevent a relay outage, a sandbox suspension, or a provider-level network removal.
-
-## VNC access
-
-Configure a VNC client with:
+## Commands
 
 ```text
-Host: bore.pub
-Port: <VNC-port>
+setup-public-ssh.sh [command] [options]
+
+Commands
+  up        Create or refresh the endpoints (default)
+  status    Unit state, local listeners, current public ports, reachability
+  down      Stop the endpoints; verifies they stopped answering
+  doctor    Diagnostics with a plain-language conclusion
+  help      Usage
 ```
 
-The setup script examines the running VNC command for authentication options such as `-rfbauth` or `-passwd`. If it reports `none`, treat the endpoint as unauthenticated and publicly accessible. Do not expose an unauthenticated VNC endpoint containing sensitive desktop content.
+### Options for `up`
 
-VNC authentication is controlled by the existing Manus-managed VNC server. This skill does not silently change that server's authentication configuration.
+| Option | Effect |
+|---|---|
+| `--ssh-port PORT` | Publish this local SSH port instead of `22` |
+| `--vnc-port PORT` | Publish this local VNC port instead of `5900` |
+| `--no-vnc` | Publish SSH only |
+| `--relay HOST` | Use another bore server instead of `bore.pub` |
+| `--preferred-ssh-port N` | Ask the relay for this public port |
+| `--preferred-vnc-port N` | Ask the relay for this public port |
+| `--no-pin` | Do not reuse the previously assigned public port |
+| `--timeout SECONDS` | How long to wait for a port assignment (default `30`) |
+| `--rotate-password` | Generate a new root password even if one is stored |
+| `--ssh-key PATH` | Authorize this key (a `.pub`, or a private key whose `.pub` exists) for root |
+| `--key-only` | Disable password login; requires `--ssh-key` |
+| `--no-install` | Do not install missing packages |
+| `--bore-version TAG` | Install this exact `bore` release |
+| `--dry-run` | Print the units and planned actions, change nothing (works without root) |
 
-## Configure server-side SSH keepalives
+### Options for `status` and `down`
 
-Server-side keepalives can help preserve idle SSH paths and allow the server to detect a dead client. They do not make the sandbox persistent and do not repair a dropped `bore.pub` relay.
+| Option | Command | Effect |
+|---|---|---|
+| `--json` | `status` | Machine-readable summary |
+| `--purge` | `down` | Also remove the SSH drop-in, generated password (restoring the previous root hash), logs and state |
+| `--dry-run` | both | Show what would happen |
 
-As `root`, create a dedicated SSH configuration drop-in:
+### Exit codes
+
+| Code | Meaning |
+|---:|---|
+| `0` | Endpoints created and verified reachable (or the command succeeded) |
+| `3` | Endpoints created, but the reachability probe did not answer — treat as unverified |
+| `1` | Failure. Either nothing new was exposed, or a partially started tunnel is left running and the message says so |
+| `2` | Usage error |
+
+## Environment variables
+
+Every flag has an environment equivalent, and every path the skill touches can be
+redirected. That is what makes the offline test suite possible, and it is handy
+for CI:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MEE_RELAY` | `bore.pub` | Relay host |
+| `MEE_SSH_LOCAL_PORT`, `MEE_VNC_LOCAL_PORT` | `22`, `5900` | Local ports to publish |
+| `MEE_MAX_WAIT` | `30` | Seconds to wait for a port assignment |
+| `MEE_PROBE_TIMEOUT`, `MEE_PROBE_ATTEMPTS` | `6`, `3` | Reachability probe tuning |
+| `MEE_LOG_MAX_BYTES` | `1048576` | Tunnel log truncation threshold |
+| `MEE_WATCHDOG_INTERVAL` | `10` | Seconds between watchdog checks |
+| `MEE_WATCHDOG_PROBE_EVERY` | `6` | Probe after this many idle checks (60 s) |
+| `MEE_WATCHDOG_RESTART_BURST`, `MEE_WATCHDOG_RESTART_WINDOW` | `5`, `1800` | Restart budget and its window |
+| `MEE_WATCHDOG_ONCE` | unset | Run a single check and exit (cron-style use, tests) |
+| `MEE_SSH_PERMIT_ROOT_LOGIN` | `yes` | `PermitRootLogin` value for the drop-in |
+| `MEE_SKIP_RELAY_CHECK` | `0` | Skip the outbound relay preflight probe |
+| `MEE_ETC_DIR`, `MEE_SYSTEMD_DIR`, `MEE_SHADOW_FILE`, `MEE_SSHD_CONFIG_DIR`, `MEE_BIN_DIR`, `MEE_LIB_DIR`, `MEE_RUN_DIR`, `MEE_TMP_DIR` | real system paths | Redirect everything into a scratch tree |
+| `MEE_SYSTEMCTL`, `MEE_SSHD_BIN`, `MEE_SS` | `systemctl`, `sshd`, `ss` | Command overrides |
+| `MEE_TEST_MODE` | `0` | Test-only: skip the root check |
+
+## How it works
+
+```text
+SSH client                              VNC client
+     |                                        |
+     | ssh -p <ssh-port> root@bore.pub        | vncviewer bore.pub:<vnc-port>
+     v                                        v
++----------------------- bore.pub relay ------------------------+
+                       ^                          ^
+                       | outbound connections only |
+        +--------------+--------------------------+--------------+
+        |                    this sandbox                       |
+        |                                                       |
+        |  public-ssh-bore.service        public-vnc-bore.service
+        |    bore local 22 --to bore.pub    bore local 5900 --to bore.pub
+        |            |                              |
+        |        sshd :22                     VNC server :5900
+        |                                                       |
+        |  public-ssh-watchdog.service  (health, port tracking) |
+        +-------------------------------------------------------+
+```
+
+No inbound port is opened and no firewall rule is added: each `bore` client dials
+*out* to the relay, and the relay forwards the public port back down that
+connection. That is why the endpoint works from behind NAT and why nothing on
+the sandbox needs a public address.
+
+### Port stability (pinning)
+
+`bore.pub` assigns a random public port unless you ask for a specific one. The
+script therefore remembers the port it got (`-p <port>` on the next run), so a
+refresh usually comes back on the *same* public port instead of a new one.
+
+This is best effort, because the port is a shared resource:
+
+- If the relay still considers the old port in use (the previous tunnel has only
+  just disconnected), the request is retried once after a delay.
+- If it is still refused, the script drops the pin, gets a random port, and says
+  so. The watchdog does the same if a later restart is refused.
+- `--no-pin` forgets the remembered port; `--preferred-ssh-port N` asks for a
+  specific one.
+
+### Verification: why a printed port is not proof
+
+In a lab test against `bore.pub`, `bore local <port> --to bore.pub` printed
+`listening at bore.pub:<port>` **while nothing was listening on the local port at
+all**. The relay had assigned and published a port; every connection to it simply
+failed. A script that scrapes the port out of the log and prints it as a working
+endpoint is therefore reporting a guess.
+
+This skill closes that gap:
+
+1. The port is parsed only from log bytes written *after* the tunnel started, so
+   a stale line from a previous run can never be reported as current.
+2. The script then connects to `<relay>:<port>` itself and reads the first
+   protocol banner: `SSH-2.0-…` for the SSH endpoint, `RFB …` for VNC. A correct
+   banner proves the whole path — relay mapping, tunnel process, local listener,
+   and the right protocol on that port.
+3. Only then does it print `reachability : verified end to end …`. If the probe
+   fails it prints `NOT verified` and exits `3`.
+4. With `--ssh-key`, it goes one step further and performs a real SSH login
+   through the relay (`ssh -i <key> -p <port> root@<relay> true`).
+
+The probe is a real connection: the SSH probe reads the banner and disconnects
+before authentication, so `sshd` logs one `[preauth]` disconnect per probe
+attempt.
+
+## Supervision and failure handling
+
+| Failure | Handled by | Result |
+|---|---|---|
+| `bore` crashes | systemd `Restart=always` (or the fallback supervisor) | Reconnected, possibly on a new public port |
+| 5 crashes in 10 seconds | `StartLimitIntervalSec=0` on the units | systemd never gives up on a flapping relay |
+| Watchdog tries to restart a unit while `up` is running | `up` stops the watchdog **first** | No race between the two supervisors |
+| Relay rejects the pinned port | `up` retries once, then unpins; watchdog unpins and restarts | Tunnel comes back instead of crash-looping |
+| `bore` alive but the relay path is dead | Watchdog: TCP/banner probe after a quiet period | Unit restarted, event logged |
+| Relay assigns a new public port | Watchdog writes it to the state file | `status` always shows the current port |
+| Tunnel log grows without bound | Setup and watchdog truncate above 1 MiB | `/tmp` does not fill |
+| Watchdog restarts too often | Persistent restart budget (5 per 30 min) | Logs `restart_throttled` instead of storming |
+| `sshd` refuses the login settings | `up` reads `sshd -T` and refuses to publish | Nothing is exposed with a broken login |
+| `systemd` answers but cannot start units | `up` switches to the fallback supervisor | The run still produces a working endpoint, and says so |
+| Something holds the setup lock | `flock` | A second `up`/`down` cannot interleave |
+| Sandbox shut down / replaced | Nothing | The endpoint is gone; that is outside the guest |
+
+Every recovery action is logged with a timestamp in
+`/tmp/public-ssh-watchdog.log` as `event=…` records.
+
+## Security model
+
+**What you are exposing.** While the endpoint is up:
+
+- `sshd` on this host accepts **root** logins with a generated password over the
+  public internet, for as long as the endpoint exists.
+- The existing VNC server becomes reachable by anyone who has the host and port.
+  This skill does not add VNC authentication and does not claim any: it reports
+  whether the running server was started with a password option and otherwise
+  tells you the endpoint is unauthenticated.
+- There is no allow-list, no rate limiting and no fail2ban integration. If you
+  need those, put them in front yourself, or keep the endpoint short-lived.
+
+**Recommended posture.**
 
 ```bash
-sudo install -d -m 755 /etc/ssh/sshd_config.d
-sudo tee /etc/ssh/sshd_config.d/99-manus-ssh-keepalive.conf >/dev/null <<'EOF'
+# Key-only access: no root password over the internet at all.
+sudo bash setup-public-ssh.sh up --ssh-key ~/.ssh/id_ed25519.pub --key-only
+```
+
+- Prefer `--ssh-key … --key-only` for anything unattended.
+- Keep the exposure window short: `down` when you are done. `down` re-probes the
+  public ports and exits non-zero if one still answers.
+- Never place the password or endpoint details in a URL, a repository, a commit,
+  a ticket, or a screenshot. The password file is mode `600` and lives in `/tmp`.
+- Do not run with private keys, cloud credentials, API tokens or session cookies
+  on the box unless you accept that they are internet-reachable.
+- `--purge` puts `/etc/shadow` back the way it was found (the original root hash
+  is recorded before the first change).
+
+**What this skill deliberately does not do.** It does not silently change the
+VNC server's authentication, does not weaken `sshd` beyond the two drop-in keys
+it prints, does not touch the sandbox's own service manager, and does not kill
+processes it did not start.
+
+## Monitor and diagnose
+
+```bash
+# Everything at a glance, including live reachability
+sudo bash setup-public-ssh.sh status
+sudo bash setup-public-ssh.sh status --json
+
+# Plain-language diagnosis
+sudo bash setup-public-ssh.sh doctor
+
+# What the supervisor sees
+sudo systemctl status public-ssh-bore.service public-vnc-bore.service \
+  public-ssh-watchdog.service --no-pager
+sudo journalctl -u public-ssh-bore.service -n 50 --no-pager
+
+# Tunnel and watchdog logs
+sudo tail -n 100 /tmp/public-ssh-tunnel.log
+sudo tail -n 100 /tmp/public-vnc-tunnel.log
+sudo tail -n 100 /tmp/public-ssh-watchdog.log
+
+# Local listeners
+sudo ss -ltnp '( sport = :22 or sport = :5900 )'
+
+# The units actually installed, including everything generated above
+sudo systemctl cat public-ssh-bore.service public-vnc-bore.service \
+  public-ssh-watchdog.service
+```
+
+A healthy tunnel log contains a pair of lines like:
+
+```text
+INFO bore_cli::client: connected to server remote_port=51843
+INFO bore_cli::client: listening at bore.pub:51843
+```
+
+`new connection` / `connection exited` describe individual proxied client
+sessions. They are not evidence that the tunnel itself dropped.
+
+## Troubleshooting
+
+| Symptom | Likely cause | What to do |
+|---|---|---|
+| `no VNC server is listening on local port 5900` | Desktop/VNC not started, or on another port | Start it, or `--vnc-port N`, or `--no-vnc` |
+| `the effective sshd configuration would not allow…` | Another `sshd_config.d/*.conf` sorts before ours and wins | The script prints the offending lines; remove or fix them |
+| `no public port was assigned… within 30s` | No outbound access, relay down, or a refused pinned port | Read the tunnel log path it prints; try `--no-pin` |
+| `reachability : NOT verified` | Local service is not the expected protocol, or the relay dropped the tunnel | `doctor`; confirm the local port really is `sshd`/VNC |
+| Worked, then stopped | Relay reallocated the port or dropped the tunnel | `status` for the current port; `up` to refresh |
+| Only idle SSH sessions drop | NAT/gateway idle timeout | Client `ServerAliveInterval`, server `ClientAliveInterval`, `tmux` |
+| Everything drops at once | Sandbox suspended, reset or replaced | Out of scope; wait for the sandbox and re-run `up` |
+| `down` reports a port still answers | A tunnel process survived | The message and `status` show which one; `down --purge` |
+| `another setup run is already in progress` | A `up`/`down` is already running | Wait for it, or remove `/run/manus-expose-endpoints/setup.lock` if it is stale |
+
+Server-side SSH keepalives help with idle NAT paths. They do not make the sandbox
+persistent and do not repair a dropped relay:
+
+```bash
+sudo tee /etc/ssh/sshd_config.d/90-ssh-keepalive.conf >/dev/null <<'EOF'
 TCPKeepAlive yes
 ClientAliveInterval 30
 ClientAliveCountMax 6
 EOF
-```
-
-The values mean that `sshd` sends an application-level keepalive every 30 seconds and permits six unanswered intervals, approximately three minutes, before declaring the connection dead. Adjust these values only when the risk and operational need are understood. A longer timeout can leave dead sessions registered for longer and does not help if the route is completely unavailable.
-
-Validate the configuration before applying it:
-
-```bash
-sudo sshd -t
-```
-
-If validation succeeds, reload SSH without intentionally terminating existing sessions:
-
-```bash
-sudo systemctl reload ssh.service 2>/dev/null || \
-  sudo systemctl reload ssh.socket
-```
-
-Inspect effective values when the daemon environment permits it:
-
-```bash
-sudo sshd -T | grep -Ei 'tcpkeepalive|clientaliveinterval|clientalivecountmax'
-```
-
-If `sshd -T` fails because the sandbox lacks `/run/sshd` or host-key access, do not infer that the configuration is invalid. Use `sudo sshd -t` for syntax validation and inspect the included configuration files. The investigation that accompanies this skill could not prove the final effective `sshd` configuration for precisely this reason.
-
-Server-side keepalives and client-side keepalives are complementary. Configure both when an idle network path is suspected:
-
-```bash
-ssh -p <SSH-port> \
-  -o ServerAliveInterval=30 \
-  -o ServerAliveCountMax=6 \
-  root@bore.pub
-```
-
-
-## Preserve work with tmux after a connection drop
-
-An SSH connection and the processes started inside it are different concerns. Keepalives help the connection. `tmux` is a terminal multiplexer that keeps a shell and its child processes in a detached session when the SSH client disappears.
-
-Install `tmux` if needed:
-
-```bash
-sudo apt-get update
-sudo apt-get install -y tmux
-```
-
-Start a named session:
-
-```bash
-tmux new -s work
-```
-
-Run long-running commands inside the session. Detach without stopping them by pressing `Ctrl-b`, then `d`.
-
-After reconnecting through SSH, list sessions:
-
-```bash
-tmux ls
-```
-
-Reattach to the previous session:
-
-```bash
-tmux attach -t work
-```
-
-Create separate sessions for unrelated work:
-
-```bash
-tmux new -s server
-tmux new -s logs
-```
-
-The leading space before the second command should be omitted when typing it; it is shown only to keep the example visually aligned.
-
-Useful `tmux` commands include:
-
-```bash
-tmux new -s NAME       # create a named session
-tmux ls                # list sessions
-tmux attach -t NAME    # reattach to a session
-tmux kill-session -t NAME  # intentionally stop a session
-```
-
-`tmux` protects against an ordinary SSH client disconnect, a laptop sleep, and many network interruptions. It does not protect against a sandbox shutdown, suspension, reset, replacement, provider-level termination, memory enforcement, or a process being explicitly killed. It also does not preserve work if the process itself exits or if the shell command was not started inside the `tmux` session.
-
-For unattended services, use a service supervisor rather than relying only on `tmux`. The tunnel services in this skill use systemd for precisely that reason. `tmux` is appropriate for interactive shells, administrative work, logs, and commands that should remain attached to a recoverable terminal.
-
-## Tunnel supervision
-
-The setup creates two independent systemd services:
-
-```text
-public-ssh-bore.service
-  ExecStart=/usr/local/bin/bore local 22 --to bore.pub
-  Restart=always
-
-public-vnc-bore.service
-  ExecStart=/usr/local/bin/bore local 5900 --to bore.pub
-  Restart=always
-```
-
-The systemd units are the lifecycle owners. If a `bore` process exits, systemd attempts to restart it. A restarted `bore` client may receive a new public port, so the latest log entry and setup output are authoritative.
-
-The watchdog is intended to check the named SSH and VNC tunnel units periodically. It validates the systemd `MainPID` and command line, and asks systemd to restart a named unit only when that unit is inactive. It does not kill recorded PIDs, `sshd`, SSH sessions, Supervisor, or the Manus-managed VNC process.
-
-The watchdog cannot protect against a stopped or replaced sandbox. It also cannot make a third-party relay available. If the watchdog fails, the two tunnel units remain the primary local supervision mechanism and should be checked independently.
-
-## Manus sandbox lifecycle and disconnect limitations
-
-The attached investigation found several independent layers that can stop processes or terminate connectivity. The guest-side service supervisor is Supervisor. It manages the Manus runtime stack and applies graceful-stop deadlines. The principal runtime service has a 40-second stop window; many other managed services have 10-second windows. If a process does not exit within its deadline, Supervisor can kill its process group.
-
-The sandbox startup and monitoring scripts contain separate health checks. They run approximately every 10 seconds and can restart unhealthy runtime services. Some recovery paths wait for a port to be released and may force-kill processes holding that port. These mechanisms are part of the Manus runtime and are outside this skill's tunnel ownership.
-
-The SSH daemon is socket-activated. The SSH socket can remain listening while `ssh.service` is inactive until a connection triggers it. This is normal and does not by itself indicate an SSH failure.
-
-The investigation did not find a visible shell `TMOUT`, `autologout`, PAM idle-timeout module, or configured `systemd-logind` idle action. The base SSH configuration left `ClientAliveInterval` and `ClientAliveCountMax` commented. Therefore, a fixed disconnect is not explained by the visible guest SSH configuration alone.
-
-The practical diagnosis depends on the symptom pattern:
-
-| Symptom | More likely controller | Interpretation |
-|---|---|---|
-| Only an idle SSH connection drops while the sandbox remains reachable | External gateway/NAT, client network, or an unobserved effective SSH policy | Keepalives and `tmux` may help |
-| The interactive shell exits but port 22 remains reachable | Shell, PAM, logind, forced command, or session wrapper | Inspect session configuration and use `tmux` |
-| All SSH sessions drop together and port 22 becomes unreachable | Sandbox suspension, expiration, termination, reset, replacement, or gateway removal | No guest-side keepalive can prevent this |
-| SSH drops near a runtime restart while the host remains reachable | Process-group or service restart affecting the session hierarchy | Correlate service and session timestamps |
-| SSH drops during severe memory pressure | `earlyoom`, cgroup enforcement, or host resource controls | Inspect memory counters and logs |
-
-The provider's exact expiration or idle policy is not exposed through the guest filesystem. An external observer is required to distinguish a guest SSH timeout from a gateway timeout or provider-level teardown when guest logs stop abruptly.
-
-## Service and listener diagnostics
-
-Check the local listeners:
-
-```bash
-sudo ss -ltn '( sport = :22 or sport = :5900 )'
-```
-
-Check tunnel services:
-
-```bash
-sudo systemctl status \
-  public-ssh-bore.service \
-  public-vnc-bore.service \
-  public-ssh-watchdog.service \
-  --no-pager
-```
-
-Check concise states:
-
-```bash
-sudo systemctl is-active \
-  public-ssh-bore.service \
-  public-vnc-bore.service \
-  public-ssh-watchdog.service
-```
-
-Inspect service process identity and start time:
-
-```bash
-sudo systemctl show \
-  -p ActiveState,SubState,MainPID,ExecMainStartTimestamp \
-  public-ssh-bore.service \
-  public-vnc-bore.service
-```
-
-Read tunnel logs:
-
-```bash
-sudo tail -n 100 /tmp/public-ssh-tunnel.log
-sudo tail -n 100 /tmp/public-vnc-tunnel.log
-sudo tail -n 100 /tmp/public-ssh-watchdog.log
-```
-
-Follow a tunnel live:
-
-```bash
-sudo journalctl -fu public-ssh-bore.service
-```
-
-A healthy relay connection normally includes:
-
-```text
-connected to server remote_port=<port>
-listening at bore.pub:<port>
-```
-
-A line such as `new connection` describes an individual proxied client connection. A later `connection exited with error err=Connection reset by peer` usually describes that client connection being reset; it is not by itself proof that the persistent relay connection dropped.
-
-A relay drop is more strongly indicated by a control-connection error, process exit, systemd restart, or a subsequent `connected to server` line with a new `remote_port`.
-
-## Distinguishing failure types
-
-| Observation | Most likely explanation | Next action |
-|---|---|---|
-| Local port 22 or 5900 is not listening | Local SSH/VNC service failure | Inspect the listener-owning service and Manus runtime |
-| Tunnel unit is inactive and bore log shows process exit | Local tunnel or relay connection failure | Inspect systemd status and restart behavior |
-| Tunnel unit is active, logs are stable, external TCP check fails | Relay, gateway, stale port, or external network path | Test from another network and confirm the latest port |
-| Log shows `new connection` then `connection reset by peer` | One client session closed or was reset | Diagnose that client/session, not necessarily the relay |
-| New `remote_port` appears | Relay reallocated the public port | Use the newest port immediately |
-| SSH client drops but port 22 remains reachable | Idle NAT/gateway, client network, or SSH session issue | Use client/server keepalives and `tmux` |
-| All sessions disappear and port 22 becomes unreachable | Sandbox suspension, reset, shutdown, or gateway removal | Wait for sandbox availability and rerun setup |
-| VNC connects without a password | Existing VNC server is unauthenticated | Treat the endpoint as public and close it when finished |
-| Watchdog repeatedly restarts or fails | Watchdog implementation/configuration problem | Inspect its journal and rely on the tunnel units directly |
-
-Test public reachability from a machine outside the sandbox:
-
-```bash
-nc -vz -w 5 bore.pub <SSH-port>
-nc -vz -w 5 bore.pub <VNC-port>
-```
-
-A successful local service check cannot prove public reachability. External testing is required to distinguish a local issue from a relay or gateway issue.
-
-## Relay and sandbox lifecycle limits
-
-`bore.pub` is a best-effort third-party relay. It may drop connections, become unavailable, or allocate different ports after reconnection. The systemd restart policy improves recovery from local process exits but does not guarantee port continuity.
-
-The Manus sandbox may be suspended, reset, destroyed, replaced, or removed from the network. When that happens, all guest processes and both tunnel endpoints disappear together. No root process inside the sandbox can prevent an external lifecycle action.
-
-| Problem | Local root/systemd can help? | Can this setup guarantee prevention? |
-|---|---:|---:|
-| `bore` process crash | Yes | No, but systemd retries |
-| Individual client disconnect | Sometimes | No |
-| Idle NAT timeout | Keepalives may help | No |
-| `bore.pub` outage | No | No |
-| Public-port reassignment | No | No; use latest assignment |
-| Manus sandbox suspension | No | No |
-| Manus sandbox reset/replacement | No | No |
-| Local VNC server failure | Sometimes | No; Manus owns that process |
-| Severe resource pressure | Sometimes | No |
-
-For a more stable rendezvous point, use a persistent VPS or always-on computer under your control and establish a reverse SSH, FRP, rathole, WireGuard, or Tailscale connection. That removes dependence on `bore.pub`, but it still cannot keep a stopped Manus sandbox alive.
-
-## Refreshing endpoints
-
-Run the setup command again to refresh both tunnels:
-
-```bash
-sudo bash /home/ubuntu/skills/manus-expose-endpoints/scripts/setup-public-ssh.sh
-```
-
-The script stops the previous tunnel units, starts new ones, and waits for new relay assignments. The SSH password is normally reused while `/tmp/public-ssh-password.txt` exists. Both public ports may change.
-
-Do not refresh merely because one client connection closed. First inspect the services and logs. Refresh when the tunnel is actually unavailable, the public port is stale, or a new setup is explicitly requested.
-
-## Failure handling
-
-If setup fails:
-
-1. Inspect the exact setup error.
-2. Check local listeners and both tunnel services.
-3. Read both tunnel logs and the watchdog log.
-4. Retry the setup once.
-5. If the retry fails, report the actual error and diagnostic log paths without inventing connection details.
-
-The relevant logs are:
-
-```text
-/tmp/public-ssh-tunnel.log
-/tmp/public-vnc-tunnel.log
-/tmp/public-ssh-watchdog.log
-```
-
-Do not claim that an endpoint is reachable until the script has printed its public port and local listeners have been verified.
-
-## Closing the endpoints
-
-When the user asks to close the public endpoints, stop only the skill-owned units:
-
-```bash
-sudo systemctl disable --now \
-  public-ssh-watchdog.service \
-  public-ssh-bore.service \
-  public-vnc-bore.service 2>/dev/null || true
-sudo rm -f \
-  /tmp/public-ssh-tunnel.pid \
-  /tmp/public-vnc-tunnel.pid
-```
-
-Do not stop the Manus-managed VNC server. The local SSH daemon and its configuration may remain available for the current sandbox session.
-
-For additional cleanup after the tunnels are stopped:
-
-```bash
-sudo rm -f \
-  /etc/ssh/sshd_config.d/99-manus-expose-endpoints.conf \
-  /tmp/public-ssh-password.txt \
-  /tmp/public-ssh-tunnel.log \
-  /tmp/public-vnc-tunnel.log
-sudo systemctl reload ssh.service 2>/dev/null || true
-```
-
-If the server-side keepalive drop-in was added separately, remove it only when it is no longer wanted:
-
-```bash
-sudo rm -f /etc/ssh/sshd_config.d/99-manus-ssh-keepalive.conf
 sudo sshd -t && sudo systemctl reload ssh.service
 ```
 
-## Security checklist
+`tmux` (not keepalives) is what keeps *work* alive across a dropped connection:
+`tmux new -s work`, detach with `Ctrl-b` `d`, reattach with `tmux attach -t work`.
 
-Before enabling the endpoints, confirm that the exposure is intentional and temporary. Keep the generated SSH password private. Prefer SSH keys and a non-root account for routine work when the environment permits it. Treat unauthenticated VNC as equivalent to publishing the sandbox desktop to the internet.
+## Preserving work across a disconnect
 
-Do not expose credentials or private data through the desktop, shell history, logs, forwarded ports, or applications bound to publicly reachable interfaces. Do not place active credentials, current ports, or live commands in this README. Close the endpoints as soon as remote access is no longer required.
-
-A self-hosted relay or VPN can improve control and stability, but it does not remove the need for authentication, firewall restrictions, least privilege, or sandbox lifecycle awareness.
-
-## Reference service definitions
-
-The expected SSH tunnel service structure is:
-
-```ini
-[Unit]
-Description=Temporary Manus public SSH bore tunnel
-After=network-online.target ssh.service
-Wants=network-online.target
-
-[Service]
-Type=simple
-ExecStart=/usr/local/bin/bore local 22 --to bore.pub
-Restart=always
-RestartSec=2
-KillMode=control-group
-StandardOutput=append:/tmp/public-ssh-tunnel.log
-StandardError=append:/tmp/public-ssh-tunnel.log
-```
-
-The VNC unit is equivalent except that it forwards local port `5900` and writes to `/tmp/public-vnc-tunnel.log`.
-
-Inspect the installed units with:
+An SSH connection and the processes started inside it are different things.
+Keepalives help the connection; `tmux` keeps the shell and its children:
 
 ```bash
-sudo systemctl cat public-ssh-bore.service
-sudo systemctl cat public-vnc-bore.service
-sudo systemctl cat public-ssh-watchdog.service
+sudo apt-get install -y tmux
+tmux new -s work      # run long jobs here
+tmux ls               # after reconnecting
+tmux attach -t work
+```
+
+`tmux` survives a client disconnect, laptop sleep, and most network
+interruptions. It does not survive a sandbox shutdown, reset, replacement, OOM
+kill, or the process exiting on its own.
+
+## What the script changes
+
+| Path | What |
+|---|---|
+| `/etc/ssh/sshd_config.d/00-manus-expose-endpoints.conf` | `PermitRootLogin`, `PasswordAuthentication`, `PubkeyAuthentication` |
+| `/etc/systemd/system/public-ssh-bore.service` | SSH tunnel unit |
+| `/etc/systemd/system/public-vnc-bore.service` | VNC tunnel unit |
+| `/etc/systemd/system/public-ssh-watchdog.service` | Health watchdog unit |
+| `/usr/local/bin/bore` | `bore` client (only if missing) |
+| `/usr/local/bin/public-ssh-watchdog` | Watchdog (only used with systemd) |
+| `/usr/local/bin/mee-supervise` | Fallback supervisor (only used without systemd) |
+| `/usr/local/lib/manus-expose-endpoints/common.sh` | Shared library for both scripts |
+| `/run/manus-expose-endpoints/state`, `setup.lock` | Runtime state: ports, pins, pauses, restart budget |
+| `/tmp/public-ssh-tunnel.log`, `/tmp/public-vnc-tunnel.log`, `/tmp/public-ssh-watchdog.log` | Logs (truncated above 1 MiB) |
+| `/tmp/public-ssh-password.txt` | Generated root password, mode `600` |
+| `/tmp/public-ssh-tunnel.pid`, `/tmp/public-vnc-tunnel.pid` | Diagnostic pid files (not authoritative) |
+| `/root/.ssh/authorized_keys` | One added line, only with `--ssh-key` |
+| `/etc/shadow` | The root password hash (original hash recorded and restorable) |
+| Packages | `openssh-server`, `openssh-client`, `curl`, `ca-certificates`, `openssl`, `tar` — only if missing |
+
+`down` stops the endpoint and keeps the configuration. `down --purge` also
+removes the drop-in, the password file, the logs and the state, and restores the
+previous root password hash.
+
+The drop-in is named `00-…` on purpose: `sshd_config` uses the **first** value it
+reads for a keyword and includes the drop-in directory in lexical order, so a
+later-sorted file (for example Ubuntu's `50-cloud-init.conf` with
+`PasswordAuthentication no`) would otherwise silently win. The script does not
+assume this worked: it re-reads the effective configuration with `sshd -T` and
+refuses to publish if the result is not what it needs.
+
+## Limitations (read this before trusting the endpoint)
+
+- `bore.pub` is a best-effort third-party relay. It can drop, reassign ports,
+  rate-limit, or disappear. Port continuity is never guaranteed.
+- Public ports can be reassigned by the relay; only the newest assignment is
+  valid. `status` reads it from the live log/state.
+- Nothing here survives a sandbox shutdown, reset, replacement, suspension, or a
+  provider-side network teardown.
+- The health probe runs *from the sandbox* to the relay. It proves the relay path
+  and the local service; it cannot prove that a given client's own network can
+  reach the relay.
+- VNC authentication belongs to the sandbox's VNC server. This skill reports what
+  it can see and never claims a VNC password it did not verify.
+- The generated root password is stored in `/tmp` (mode `600`) for reuse across
+  refreshes. Root-owned `/tmp` files are readable by root only, but any process
+  that can read them can read the password.
+
+## Testing
+
+The repository ships a suite that runs the real scripts against a scratch
+filesystem and stubbed `systemctl`, `sshd`, `ss`, `chpasswd` and `bore`, so the
+success *and* failure paths are exercised without touching the host or the
+network:
+
+```bash
+tests/run-tests.sh                  # 20 cases, 128 assertions
+tests/run-tests.sh watchdog         # only cases whose name matches
+VERBOSE=1 tests/run-tests.sh happy  # show the script output
+tests/verify-units.sh               # systemd-analyze on the generated units
+RUN_NETWORK_TESTS=1 tests/integration-relay.sh   # live bore.pub round trip
+```
+
+The suite covers: port parsing (including stale log lines), log rotation, state
+round-trips, dry runs, the full happy path, pin reuse/rejection/preference, VNC
+preflight failure, an `sshd_config` precedence conflict, `status` and `--json`,
+`down` and `--purge` (including the shadow restore), the no-systemd fallback
+supervisor, and four watchdog behaviours (dead unit, rejected pin, dead public
+path, restart rate limiting).
+
+The network test publishes two local banner servers through the real relay with
+the real `bore` client, then checks the assigned port, the banner through the
+relay, pin stability across a refresh, the watchdog's healthy state, and that
+`down` really closes the port.
+
+**What has not been tested here:** these scripts were developed and tested
+outside a Manus sandbox (no `systemd`, no Manus runtime). The systemd-specific
+behaviour is covered by unit-content tests plus `systemd-analyze verify`, and the
+fallback supervisor was exercised against the live relay, but the first run on a
+real Manus sandbox is still the first run with a real `systemd` manager, a real
+`sshd`, and a real Manus VNC server. `doctor` exists for exactly that case.
+
+## Repository layout
+
+```text
+SKILL.md                        agent-facing instructions
+README.md                       this document
+scripts/setup-public-ssh.sh     up / status / down / doctor
+scripts/public-ssh-watchdog.sh  health supervisor for the tunnels
+scripts/mee-supervise.sh        restart supervisor used when systemd is absent
+scripts/lib/common.sh           shared paths, unit rendering, probing, state
+tests/run-tests.sh              offline suite with stubs
+tests/integration-relay.sh      live relay round trip
+tests/verify-units.sh           systemd-analyze verification
+tests/stubs/                    systemctl, sshd, ss, chpasswd, bore stand-ins
 ```
 
 ## References
 
-[1]: https://github.com/ekzhang/bore "bore TCP tunneling project"
-
+[1]: https://github.com/ekzhang/bore "bore TCP tunnelling project"
 [2]: https://www.openssh.com/manual.html "OpenSSH manuals"
-
-[3]: https://man.openbsd.org/sshd_config "OpenSSH sshd_config manual"
-
-[4]: https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html "systemd service unit documentation"
-
-[5]: https://github.com/LibVNC/x11vnc "x11vnc project"
+[3]: https://man.openbsd.org/sshd_config "sshd_config manual (first-value-wins, Include order)"
+[4]: https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html "systemd.service"
+[5]: https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html "systemd.unit (StartLimitIntervalSec)"
+[6]: https://github.com/LibVNC/x11vnc "x11vnc"
+[7]: https://datatracker.ietf.org/doc/html/rfc6143 "RFC 6143, the RFB protocol"
 
 **Maintainer credit:** `admin@dtrh.net`
 
-**Document status:** Operational guidance for the current disposable Manus sandbox. Public ports, passwords, relay state, and service state are intentionally omitted because they change at runtime.
-
-**Author:** Manus AI
+**Document status:** operational guidance. Public ports, passwords, relay state
+and service state are intentionally absent: they change at runtime and must be
+read from the script's own output.

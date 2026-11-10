@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+#
+# tests/stubs/sshd — a stand-in for the OpenSSH daemon.
+#
+#   sshd -t      syntax check; fails when $FAKE_SSHD_BAD_CONFIG=1
+#   sshd -T      prints the effective configuration, reproducing sshd's
+#                "first value wins" rule across sshd_config plus the drop-in
+#                directory in lexical order, so the precedence bug can be tested
+#   sshd         "starts" the daemon: nothing to do, exit 0
+
+set -uo pipefail
+
+fake_etc=${MEE_ETC_DIR:?MEE_ETC_DIR is required}
+config_dir=$fake_etc/ssh/sshd_config.d
+main_config=$fake_etc/ssh/sshd_config
+
+case ${1:-} in
+  -t)
+    if [ "${FAKE_SSHD_BAD_CONFIG:-0}" = "1" ]; then
+      printf 'sshd: no hostkeys available -- exiting.\n' >&2
+      exit 255
+    fi
+    exit 0
+    ;;
+  -T)
+    # sshd_config includes the drop-in directory, and for a repeated keyword the
+    # first value read wins. Read the main file plus every drop-in in order.
+    files=()
+    [ -r "$main_config" ] && files+=("$main_config")
+    if [ -d "$config_dir" ]; then
+      while IFS= read -r f; do
+        files+=("$f")
+      done < <(find "$config_dir" -maxdepth 1 -name '*.conf' -type f | sort)
+    fi
+    permit=""
+    password=""
+    pubkey=""
+    for f in "${files[@]}"; do
+      while IFS= read -r line; do
+        key=${line%%[[:space:]]*}
+        value=${line#"$key"}
+        value=${value#"${value%%[![:space:]]*}"}
+        case ${key,,} in
+          permitrootlogin) [ -n "$permit" ] || permit=$value ;;
+          passwordauthentication) [ -n "$password" ] || password=$value ;;
+          pubkeyauthentication) [ -n "$pubkey" ] || pubkey=$value ;;
+        esac
+      done < <(sed -n 's/#.*//; s/^[[:space:]]*//; /^$/d; p' "$f")
+    done
+    printf 'permitrootlogin %s\n' "${permit:-prohibit-password}"
+    printf 'passwordauthentication %s\n' "${password:-yes}"
+    printf 'pubkeyauthentication %s\n' "${pubkey:-yes}"
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac

@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+#
+# tests/stubs/systemctl — a stand-in for systemd's control tool.
+#
+# Units live in $FAKE_SYSTEMD_DIR. Per-unit state (active flag, main PID) lives
+# in $FAKE_SYSTEMD_STATE. Starting or restarting a unit parses its ExecStart and
+# StandardOutput= lines and really runs the command, appending its output to the
+# configured log — which is what makes the whole setup/verify path testable.
+#
+# Environment:
+#   FAKE_SYSTEMD_DIR         directory holding the unit files
+#   FAKE_SYSTEMD_STATE       directory holding simulated unit state
+#   FAKE_SYSTEMD_UNAVAILABLE 1 = behave like a host without systemd
+
+set -uo pipefail
+
+state_dir=${FAKE_SYSTEMD_STATE:?FAKE_SYSTEMD_STATE is required}
+unit_dir=${FAKE_SYSTEMD_DIR:?FAKE_SYSTEMD_DIR is required}
+mkdir -p "$state_dir"
+
+fail_unsupported() {
+  printf 'System has not been booted with systemd as init system (PID 1). Cannot operate.\n' >&2
+  exit 1
+}
+
+if [ "${FAKE_SYSTEMD_UNAVAILABLE:-0}" = "1" ]; then
+  fail_unsupported
+fi
+
+unit_path() { printf '%s/%s' "$unit_dir" "$1"; }
+
+is_active() {
+  [ -f "$state_dir/$1.active" ]
+}
+
+stop_unit() {
+  local unit=$1 pidfile pid cmd waited
+  pidfile="$state_dir/$unit.pid"
+  if [ -r "$pidfile" ]; then
+    pid=$(tr -d '[:space:]' <"$pidfile")
+    if [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ]; then
+      cmd=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)
+      case $cmd in
+        *bore*) kill -TERM "$pid" 2>/dev/null || true ;;
+      esac
+      waited=0
+      while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt 20 ]; do
+        sleep 0.1
+        waited=$((waited + 1))
+      done
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+    rm -f "$pidfile"
+  fi
+  rm -f "$state_dir/$unit.active"
+}
+
+start_unit() {
+  local unit=$1 file log exec_line pid
+  case " ${FAKE_SYSTEMD_NOEXEC_UNITS:-} " in
+    *" $unit "*)
+      # Marked active without running anything (used for the watchdog unit in
+      # tests that do not want a second supervisor running).
+      : >"$state_dir/$unit.active"
+      printf '0\n' >"$state_dir/$unit.pid"
+      return 0
+      ;;
+  esac
+  file=$(unit_path "$unit")
+  if [ ! -r "$file" ]; then
+    printf 'Failed to start %s: Unit %s not found.\n' "$unit" "$unit" >&2
+    return 5
+  fi
+  stop_unit "$unit"
+  exec_line=$(sed -n 's/^ExecStart=//p' "$file" | head -n 1)
+  log=$(sed -n 's/^StandardOutput=append://p' "$file" | head -n 1)
+  [ -n "$log" ] || log=/dev/null
+  local -a exec_argv=()
+  read -ra exec_argv <<<"$exec_line"
+  # 9>&- mirrors reality: a service started by systemd never inherits the
+  # caller's file descriptors (only this stub would).
+  "${exec_argv[@]}" >>"$log" 2>&1 9>&- &
+  pid=$!
+  printf '%s\n' "$pid" >"$state_dir/$unit.pid"
+  : >"$state_dir/$unit.active"
+  sleep 0.2
+  if ! kill -0 "$pid" 2>/dev/null; then
+    # The command exited at once. systemd still reports the start as successful
+    # for Type=simple and then loops on Restart=always; mirror that.
+    rm -f "$state_dir/$unit.active"
+  fi
+  return 0
+}
+
+args=("$@")
+[ ${#args[@]} -gt 0 ] || fail_unsupported
+
+case ${args[0]} in
+  show-environment)
+    printf 'LANG=C.UTF-8\n'
+    exit 0
+    ;;
+  daemon-reload)
+    exit 0
+    ;;
+  is-active)
+    unit=${args[-1]}
+    if is_active "$unit"; then
+      [ "${args[1]:-}" = "--quiet" ] && exit 0
+      printf 'active\n'
+      exit 0
+    fi
+    [ "${args[1]:-}" = "--quiet" ] && exit 3
+    printf 'inactive\n'
+    exit 3
+    ;;
+  is-enabled)
+    unit=${args[-1]}
+    if [ -f "$state_dir/$unit.enabled" ]; then
+      [ "${args[1]:-}" = "--quiet" ] && exit 0
+      printf 'enabled\n'
+      exit 0
+    fi
+    [ "${args[1]:-}" = "--quiet" ] && exit 1
+    printf 'disabled\n'
+    exit 1
+    ;;
+  enable)
+    for unit in "${args[@]:1}"; do
+      case $unit in --*) continue ;; esac
+      : >"$state_dir/$unit.enabled"
+    done
+    exit 0
+    ;;
+  disable)
+    now=0
+    units=()
+    for arg in "${args[@]:1}"; do
+      case $arg in
+        --now) now=1 ;;
+        --*) ;;
+        *)
+          units+=("$arg")
+          rm -f "$state_dir/$arg.enabled"
+          ;;
+      esac
+    done
+    if [ "$now" -eq 1 ]; then
+      for u in "${units[@]}"; do stop_unit "$u"; done
+      printf 'stopped\n'
+    fi
+    exit 0
+    ;;
+  start | restart)
+    unit=${args[-1]}
+    if [ "${FAKE_SYSTEMCTL_RESTART_FAIL:-0}" = "1" ]; then
+      printf 'Failed to start %s: Did not receive a reply.\n' "$unit" >&2
+      exit 1
+    fi
+    start_unit "$unit"
+    exit $?
+    ;;
+  stop)
+    stop_unit "${args[-1]}"
+    exit 0
+    ;;
+  reload)
+    is_active "${args[-1]}" || exit 3
+    exit 0
+    ;;
+  show)
+    # show -p <PROP> --value <unit>
+    unit=${args[-1]}
+    prop=""
+    for a in "${args[@]}"; do
+      case $a in
+        ActiveState | SubState | MainPID) prop=$a ;;
+      esac
+    done
+    case $prop in
+      ActiveState)
+        is_active "$unit" && printf 'active\n' || printf 'inactive\n'
+        ;;
+      SubState)
+        is_active "$unit" && printf 'running\n' || printf 'dead\n'
+        ;;
+      MainPID)
+        if is_active "$unit" && [ -r "$state_dir/$unit.pid" ]; then
+          tr -d '[:space:]' <"$state_dir/$unit.pid"
+          printf '\n'
+        else
+          printf '0\n'
+        fi
+        ;;
+      *)
+        printf '\n'
+        ;;
+    esac
+    exit 0
+    ;;
+  status)
+    for unit in "${args[@]:1}"; do
+      case $unit in --*) continue ;; esac
+      if is_active "$unit"; then
+        printf '%s - active\n' "$unit"
+      else
+        printf '%s - inactive\n' "$unit"
+      fi
+    done
+    exit 0
+    ;;
+  *)
+    fail_unsupported
+    ;;
+esac

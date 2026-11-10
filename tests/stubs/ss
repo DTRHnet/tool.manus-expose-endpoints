@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+#
+# tests/stubs/ss — a stand-in for iproute2's ss.
+#
+# Fake listeners are read from $FAKE_LISTENERS, one per line:
+#
+#   <port> <pid> <command line>
+#
+# The sport filter used by the skill ("sport = :22") is honoured, and the -p flag
+# adds a users:(("name",pid=N,fd=3)) column so listener_pid works.
+
+set -uo pipefail
+
+listeners_file=${FAKE_LISTENERS:?FAKE_LISTENERS is required}
+show_header=1
+show_process=0
+sport=""
+
+for arg in "$@"; do
+  case $arg in
+    -H) show_header=0 ;;
+    *p*) show_process=1 ;;
+  esac
+done
+
+full="$*"
+case $full in
+  *"sport = :"*)
+    sport=${full#*sport = :}
+    sport=${sport%%[!0-9]*}
+    ;;
+esac
+
+if [ "$show_header" -eq 1 ]; then
+  printf 'State  Recv-Q Send-Q Local Address:Port  Peer Address:Port Process\n'
+fi
+
+[ -r "$listeners_file" ] || exit 0
+while read -r port pid cmd; do
+  [ -n "${port:-}" ] || continue
+  if [ -n "$sport" ] && [ "$port" != "$sport" ]; then
+    continue
+  fi
+  if [ "$show_process" -eq 1 ] && [ -n "${pid:-}" ]; then
+    printf 'LISTEN 0      128          0.0.0.0:%s      0.0.0.0:* users:(("%s",pid=%s,fd=3))\n' \
+      "$port" "${cmd:-listener}" "$pid"
+  else
+    printf 'LISTEN 0      128          0.0.0.0:%s      0.0.0.0:*\n' "$port"
+  fi
+done <"$listeners_file"
+
+exit 0

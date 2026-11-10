@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+#
+# tests/stubs/bore — a stand-in for the real bore client.
+#
+# It speaks the same log lines as bore v0.6.0 so the skill's port parsing is
+# exercised for real, and it honours -p / "port already in use" so the
+# pinned-port recovery path can be tested without touching the network.
+#
+# Environment:
+#   FAKE_BORE_MAP        "22=2201,5900=5901" local port -> claimed public port
+#   FAKE_BORE_REJECT_PIN 1 = always answer "port already in use"
+#   FAKE_BORE_CRASH      1 = exit immediately with an error
+
+set -uo pipefail
+
+stamp() { date -u +%Y-%m-%dT%H:%M:%S.%6NZ; }
+
+case ${1:-} in
+  --version | -V)
+    printf 'bore-cli 0.6.0\n'
+    exit 0
+    ;;
+  --help | -h | help)
+    printf 'fake bore client for the test suite\n'
+    exit 0
+    ;;
+esac
+
+[ "${FAKE_BORE_CRASH:-0}" = "1" ] && {
+  printf 'Error: failed to connect to server: connection refused\n' >&2
+  exit 1
+}
+
+local_port=""
+server=""
+pin=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    local)
+      shift
+      local_port=${1:-}
+      ;;
+    --to | -t)
+      shift
+      server=${1:-}
+      ;;
+    --port | -p)
+      shift
+      pin=${1:-}
+      ;;
+  esac
+  shift || true
+done
+
+if [ -z "$local_port" ]; then
+  printf 'Error: the following required arguments were not provided: <LOCAL_PORT>\n' >&2
+  exit 2
+fi
+
+if [ -n "$pin" ] && [ "${FAKE_BORE_REJECT_PIN:-0}" = "1" ]; then
+  printf 'Error: server error: port already in use\n' >&2
+  exit 1
+fi
+
+claimed=$pin
+if [ -z "$claimed" ]; then
+  pair_list=${FAKE_BORE_MAP:-}
+  IFS=',' read -ra pairs <<<"$pair_list"
+  for pair in "${pairs[@]:-}"; do
+    case $pair in
+      "$local_port"=*) claimed=${pair#*=} ;;
+    esac
+  done
+  [ -n "$claimed" ] || claimed=$((30000 + local_port))
+fi
+
+printf '%s  INFO bore_cli::client: connected to server remote_port=%s\n' "$(stamp)" "$claimed"
+printf '%s  INFO bore_cli::client: listening at %s:%s\n' "$(stamp)" "${server:-bore.pub}" "$claimed"
+
+trap 'exit 0' TERM INT
+while :; do
+  sleep 0.2
+done

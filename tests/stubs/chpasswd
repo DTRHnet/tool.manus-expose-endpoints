@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+#
+# tests/stubs/chpasswd — a stand-in for shadow-utils' chpasswd.
+#
+# Reads "user:password" lines on stdin and replaces that user's hash in
+# $MEE_SHADOW_FILE with a real sha512-crypt hash, so the skill's
+# shadow-comparison check is exercised for real.
+
+set -uo pipefail
+
+shadow=${MEE_SHADOW_FILE:?MEE_SHADOW_FILE is required}
+
+updated=0
+tmp="$shadow.chpasswd.$$"
+: >"$tmp"
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  user=${line%%:*}
+  password=${line#*:}
+  hash=$(openssl passwd -6 -salt mee0tst "$password")
+  if awk -F: -v u="$user" -v h="$hash" 'BEGIN{OFS=":"} $1==u{$2=h} {print}' "$shadow" >"$tmp.new"; then
+    mv -f "$tmp.new" "$shadow"
+    updated=1
+  fi
+done
+
+rm -f "$tmp"
+[ "$updated" -eq 1 ] || exit 1
+exit 0
